@@ -71,7 +71,6 @@ class MQTT(object):
             started='off'
         else:
             started='on'
-        await self.cell.aconnect('io')
         await self.cell.amsg(msg, feed)
         return True
         
