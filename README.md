@@ -104,15 +104,3 @@ Here's the schematic in case you want to see it in PNG form!
 <img width="1190" height="845" alt="SCH_Schematic1_4-ESP32_2026-02-10" src="https://github.com/user-attachments/assets/ed189057-bf6f-414f-88a0-770d487a4603" />
 
 <img width="1190" height="845" alt="SCH_Schematic1_5-STM32_Sensors_2026-02-10" src="https://github.com/user-attachments/assets/3747364b-69ad-4392-b6ec-2bc7f2182c8a" />
-
-
-## BOM (PRICES MAY HAVE CHANGED: THIS IS FROM ~JAN 29 2026)
-
-|Item            |Cost (native)   |Cost (USD)|Link                                                                                                                                                        |NOTE                                                             |TOTAL: |
-|----------------|----------------|----------|------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------|-------|
-|PCB             |US$208.40+13%GST|$235.50   |JLCPCB.com                                                                                                                                                  |GST may not be collected.                                        |$340.89|
-|SIM card        |CA$25           |$20.76    |simbase.com                                                                                                                                                 |Includes Adding Funds to the SIM. Taxes may reduce 13%           |       |
-|Waveshare       |US$62.47        |$62.47    |https://www.waveshare.com/catalog/product/view/id/6414/s/2.8inch-capacitive-touch-lcd/category/398/ and https://www.waveshare.com/2.9inch-e-paper-module.htm|Includes 2x LCD, + 1x E-INK + Shipping. Taxes may increase by 13%|       |
-|3D print        |--              |$10.00    |Library                                                                                                                                                     |Estimate                                                         |       |
-|Screws          |US$7.83+13% GST |$8.85     |https://www.aliexpress.com/item/1005005523283652.html                                                                                                       |M2.5x8mm, 100pcs (minimum selected)                              |       |
-|Screw Head      |US$2.94+13% GST |$3.32     |https://www.aliexpress.com/item/1005003319507557.html                                                                                                       |T8                                                               |       |
