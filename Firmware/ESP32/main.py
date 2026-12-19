@@ -5,9 +5,6 @@ from machine import Pin, UART, freq
 stm_com = Pin(43, Pin.OUT)
 stm_com.off()
 
-race_pin = Pin(6, Pin.IN, Pin.PULL_UP)
-if not race_pin.value():
-    import race
 # Imports
 from gps import GPS
 from time import sleep_ms, ticks_ms, ticks_diff
@@ -39,9 +36,14 @@ wifi = Wifi()
 mqtt = MQTT(cell, wifi)
 comms = Comms()
 
+cell_free = True
+
 # initialize IOs
 shut_off_pin = Pin(0, Pin.IN, Pin.PULL_UP)
 shut_off_pin2= Pin(44,Pin.IN, Pin.PULL_DOWN)
+
+# Some variables
+time_since_last_rotation = ticks_ms()
 
 
 # -------------- Function Defines ---------------- #
@@ -52,25 +54,39 @@ def shut_down(asap):
         sleep_ms(500)
     else:
         cell.off()
-    stm_com.on()
+        
+    if cell.is_off:
+        stm_com.on()
+    else:
+        shut_down(asap)
     
 async def check_if_i_want_to_shutdown(shut_down_button):
     await asyncio.sleep_ms(1000)
     if shut_down_button.is_pressed():
         tft.off()
         shut_down(True)
+        
+def wheel_irq(pin):
+    global rotations, time_since_last_rotation
+    if ticks_diff(ticks_ms(), time_since_last_rotation) > 120:
+        rotations += 1
+        time_since_last_rotation = ticks_ms()
     
     
 async def update_mqtt():
+    global cell_free
+    if not cell_free:
+        await asyncio.sleep_ms(10000)
+        if not cell_free:
+            return False
     cell_free = False
     # Connect to mqtt
     await cell.aon()
     
-    # Get Battery Percentage
-    btry = cell.btry
+    btry = await cell.abtry()
     
     for i in range(5):
-        if btry == [1,1]:
+        if btry == [-1,-1]:
             await asyncio.sleep_ms(5)
             btry = await cell.abtry()
         else:
@@ -95,7 +111,7 @@ async def update_mqtt():
         )
     
     if gps.lock:
-        await mqtt.amsg(f'{gps.pos[1][0]} {gps.pos[1][1]} {gps.pos[0][0]} {gps.pos[0][1]} {gps.spd}', "trips", qos=0)
+        await mqtt.amsg(f'{gps.pos[1][0]} {gps.pos[1][1]} {gps.pos[0][0]} {gps.pos[0][1]} {gps.spd}', "trips", qos=0, debug=True)
     
     await cell.aoff()
     cell_free = True
@@ -160,6 +176,7 @@ async def track():
     
 # -------------------- MAIN LOOP STARTS HERE -------------------- #
 async def main():
+    global cell_free, rotations
     # Track if requested
     if TRACK:
         await track()
@@ -185,6 +202,10 @@ async def main():
     cell_free = True
     
     last_one_sec_time = 0
+    
+    rotations = 0
+    wheel_pin = Pin(3, Pin.IN, Pin.PULL_UP)
+    wheel_pin.irq(trigger=Pin.IRQ_RISING, handler=wheel_irq)
     
         # for stopwatch
     stop_watch_time = 0
@@ -229,15 +250,14 @@ async def main():
         if ticks_ms() > last_gc_collect + 600_000:
             print("COLLECTING GARBAGE")
             gc.collect()
+            print("DONE GARBAGE")
             last_gc_collect = ticks_ms()
             
             # await to give the async functions a chance
             await asyncio.sleep_ms(1)
-            
         
         # Update screens if there is new GPS information
         if gps.new:
-            
             # Don't let GPS values change while updating screens
             gps.ban_updates()
             
@@ -301,7 +321,7 @@ async def main():
             await asyncio.sleep_ms(1)
             
             # Print info out
-            print(gps.time, 'gps.pos', gps.spd, gps.sats, gps.hdop, ticks_ms()-s_t, last_cell_on + 45_000 - ticks_ms(), gps.uart.any(), comms.touch_pos)
+            #print(gps.time, 'gps.pos', gps.spd, gps.sats, gps.hdop, ticks_ms()-s_t, last_cell_on + 45_000 - ticks_ms(), gps.uart.any(), comms.touch_pos)
 
             # Re-allow updates
             gps.allow_updates()
@@ -333,6 +353,13 @@ async def main():
                 tft.small_font,
                 f"{stop_watch_time:05d}     ",
                 82, 145,
+                tft.white,
+                tft.black
+            )
+            tft.right.write(
+                tft.small_font,
+                f"{rotations:05d}     ",
+                82, 115,
                 tft.white,
                 tft.black
             )
