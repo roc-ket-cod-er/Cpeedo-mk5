@@ -1027,8 +1027,6 @@ Thankfully, after getting home, I was able to test it and confirm that all funct
 
 As this included coming back home, I will **_NOT_** be logging that time, but the going there (testing) time and assembly is be logged. Journaling took 30 minutes. (I am not kidding I seriously write really detailed stuff.
 
-![image](https://blueprint.hackclub.com/user-attachments/blobs/proxy/eyJfcmFpbHMiOnsiZGF0YSI6MTMzNjI5LCJwdXIiOiJibG9iX2lkIn19--4e07649f34ac7b4ca71a1fbd446bce1ad9c4c67a/image.png)
-
 Google maps shot of where it failed. I did not have my phone with me for the entirety of this ride.  
 
 # 4/3/2026 7 PM - PROGRAMMED STM32  
