@@ -1,6 +1,6 @@
 ---
 title: "The Ultimate Bike Odometer"
-author: "Madhav Garg"
+author: "Madhav G"
 description: "The best bike odometer you'll ever see"
 created_at: "2026-02-20"
 ---
