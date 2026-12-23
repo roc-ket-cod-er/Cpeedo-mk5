@@ -1,7 +1,5 @@
 # Cpeedo-mk5
 
->This project was funded by [Hack Club](https://hackclub.com/)'s Blueprint program. Hackclub is a registered, US based non-profit. Without their support, this project would not have been possible.
-
 A _REALLY_ fancy bike speedo, designed in EasyEDA Pro and Fusion 360.
 
 <img width="480" height="640" alt="IMG_6912" src="https://github.com/user-attachments/assets/fa855968-013f-4cc2-85d6-a13aa94a5c32" />
