@@ -17,6 +17,7 @@ class UI:
         self.fg = tft.white
         self.good = tft.light_green
         self.warn = tft.red
+        self.faded = tft.faded
 
         self.cache = {}
         self.bar_width = 0
@@ -90,13 +91,13 @@ class UI:
 
         if self.changed("whole", whole):
             font = self.tft.speed_font
-            if whole < 10:
-                if self.changed("digits", 1):
-                    self.left.fill_rect(10, 24, 220, 140, self.bg)
-                self.text(self.left, font, str(whole), 65, 24)
-            else:
-                self.changed("digits", 2)
-                self.text(self.left, font, str(whole), 10, 24)
+            tens, ones = divmod(whole, 10)
+            # a faded leading zero keeps single digits balanced
+            if self.changed("tens", tens):
+                self.text(self.left, font, str(tens), 10, 24,
+                          self.fg if tens else self.faded)
+            if self.changed("ones", ones):
+                self.text(self.left, font, str(ones), 120, 24)
         if self.changed("tenth", tenths % 10):
             self.text(self.left, self.tft.font, ".%d" % (tenths % 10), 180, 180)
 
