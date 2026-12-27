@@ -38,7 +38,7 @@ class TFT:
     @property
     def faded(self):
         # leading zero: a mix of the background and text colours
-        mix = 0.12    # 0 = invisible, 1 = same as the text
+        mix = 0.3    # 0 = invisible, 1 = same as the text
         def blend(shift, mask):
             low = (self.black >> shift) & mask
             high = (self.white >> shift) & mask
