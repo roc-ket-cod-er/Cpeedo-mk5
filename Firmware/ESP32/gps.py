@@ -3,7 +3,7 @@ from machine import UART
 from time import sleep_ms, ticks_ms
 
 class GPS(object):
-    def __init__(self, uart_id=2, rx=5, tx=4, tmzone=-4):
+    def __init__(self, uart_id=2, rx=5, tx=4, tmzone=-5):
         self.uart = UART(uart_id, baudrate=9600, rx=rx, tx=tx)
         self.gps = MicropyGPS(tmzone, 'dd')
         self.cmd("$PMTK251,115200*1F")
