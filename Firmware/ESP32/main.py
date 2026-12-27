@@ -202,6 +202,7 @@ async def main():
     cell_free = True
     
     last_one_sec_time = 0
+    s_t = 0
     
     rotations = 0
     wheel_pin = Pin(3, Pin.IN, Pin.PULL_UP)
@@ -220,10 +221,18 @@ async def main():
     
     # Buttons
     shut_down_button = Button(tft.right, 20, 240, 200, 60, tft.red, comms)
-    gc_collect_button = Button(tft.right, 145, 85, 75, 25, tft.light_green, comms)
-    
     start_stopwatch_button = Button(tft.right, 35, 180, 75, 35, tft.light_green, comms)
     stop_stopwatch_button = Button(tft.right, 125, 180, 75, 35, tft.red, comms)
+
+    # Button labels
+    tft.right.write(tft.small_font, "POWER OFF", 48, 255, tft.black, tft.red)
+    tft.right.write(tft.small_font, "GO", 56, 182, tft.black, tft.light_green)
+    tft.right.write(tft.small_font, "STOP", 130, 182, tft.black, tft.red)
+
+    # Fixed layout
+    tft.right.fill_rect(10, 95, 220, 2, tft.white)
+    tft.right.write(tft.small_font, "REVS", 10, 108, tft.white, tft.black)
+    tft.right.write(tft.small_font, "TIMER", 10, 142, tft.white, tft.black)
     
     # Run loop
     while True:
@@ -264,34 +273,30 @@ async def main():
             # Get starting time to monitor time taken to update
             s_t = ticks_ms()
             
-            # Add main speed
-            if round(old_speed) != round(gps.spd):
+            # Speed in tenths of km/h; hide GPS drift when standing still
+            speed = gps.spd
+            tenths = int(round(speed * 10)) if speed >= 3 else 0
+            if tenths != old_speed:
                 tft.left.write(
                     tft.speed_font,
-                    f"{round(gps.spd):02d}",
+                    f"{tenths // 10:02d}",
                     5, 30,
                     tft.white,
                     tft.black
                 )
-                
-            # await to give the async functions a chance
-            await asyncio.sleep_ms(1)
-                
-            # Add screen decimal and hdop
-            if old_speed != gps.spd:
                 tft.left.write(
                     tft.font,
-                    f"{round(gps.spd%1, 1)}"[2:],
+                    f"{tenths % 10}",
                     210, 160,
                     tft.white,
                     tft.black
                 )
-                old_speed = round(gps.spd, 1)
+                old_speed = tenths
                 
             # await to give the async functions a chance
             await asyncio.sleep_ms(1)
             
-            time_stamp = [f"{gps.time[0]:02d}:{gps.time[1]:02d}", f":{gps.time[2]:0>4.1f}"]
+            time_stamp = [f"{gps.time[0]:02d}:{gps.time[1]:02d}", f":{int(gps.time[2]):02d}"]
             tft.right.write(
                 tft.font,
                 time_stamp[0],
@@ -307,15 +312,11 @@ async def main():
                 tft.black
             )
             
-            if sat_string != f"{gps.sats[0]:02d}/{gps.sats[1]:02d}/{gps.hdop:0>.1f}":
-                tft.right.write(
-                    tft.small_font,
-                    f"{gps.sats[0]:02d}/{gps.sats[1]:02d}/{gps.hdop:0>.1f}",
-                    10, 12,
-                    tft.white,
-                    tft.black,
-                )
-                sat_string = f"{gps.sats[0]:02d}/{gps.sats[1]:02d}/{gps.hdop:0>.1f}"
+            sats = gps.sats
+            new_sat_string = f"SAT {sats[0]:02d}/{sats[1]:02d}"
+            if sat_string != new_sat_string:
+                tft.right.write(tft.small_font, new_sat_string, 10, 12, tft.white, tft.black)
+                sat_string = new_sat_string
                 
             # await to give the async functions a chance
             await asyncio.sleep_ms(1)
@@ -327,7 +328,7 @@ async def main():
             gps.allow_updates()
 
         if s_t + 100 < ticks_ms():
-            time_stamp = [f"{gps.time[0]:02d}:{gps.time[1]:02d}", f":{gps.time[2]+0.1:0>4.1f}"]
+            time_stamp = [f"{gps.time[0]:02d}:{gps.time[1]:02d}", f":{int(gps.time[2]):02d}"]
             tft.right.write(
                 tft.font,
                 time_stamp[0],
@@ -344,22 +345,16 @@ async def main():
             )
             tft.right.write(
                 tft.small_font,
-                f"gc: {abs(ticks_ms() - last_gc_collect - 600_000)//1000}",
-                24, 84,
+                f"{rotations:>7d}",
+                118, 108,
                 tft.white,
                 tft.black
             )
+            timer = f"{stop_watch_time // 60:02d}:{stop_watch_time % 60:02d}"
             tft.right.write(
                 tft.small_font,
-                f"{stop_watch_time:05d}     ",
-                82, 145,
-                tft.white,
-                tft.black
-            )
-            tft.right.write(
-                tft.small_font,
-                f"{rotations:05d}     ",
-                82, 115,
+                f"{timer:>7}",
+                118, 142,
                 tft.white,
                 tft.black
             )
@@ -369,15 +364,6 @@ async def main():
         if shut_down_button.is_pressed():
             print("PRESSED")
             asyncio.create_task(check_if_i_want_to_shutdown(shut_down_button))
-            
-        if gc_collect_button.is_pressed():
-            await asyncio.sleep_ms(100)
-            print("COLLECTING GARBAGE")
-            gc.collect()
-            last_gc_collect = ticks_ms()
-            
-            # await to give the async functions a chance
-            await asyncio.sleep_ms(10)
             
         if start_stopwatch_button.is_pressed():
             stop_watch_running = True
