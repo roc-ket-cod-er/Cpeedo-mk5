@@ -21,7 +21,8 @@ TRACK = True if track_pin.value() else False
 
 # If running normally, import other things and initialize screen
 if not TRACK:
-    from screen import TFT, Button
+    from screen import TFT
+    from ui import UI
     import gc
     
     tft = TFT()
@@ -37,6 +38,7 @@ mqtt = MQTT(cell, wifi)
 comms = Comms()
 
 cell_free = True
+battery = -1
 
 # initialize IOs
 shut_off_pin = Pin(0, Pin.IN, Pin.PULL_UP)
@@ -60,12 +62,6 @@ def shut_down(asap):
     else:
         shut_down(asap)
     
-async def check_if_i_want_to_shutdown(shut_down_button):
-    await asyncio.sleep_ms(1000)
-    if shut_down_button.is_pressed():
-        tft.off()
-        shut_down(True)
-        
 def wheel_irq(pin):
     global rotations, time_since_last_rotation
     if ticks_diff(ticks_ms(), time_since_last_rotation) > 120:
@@ -74,7 +70,7 @@ def wheel_irq(pin):
     
     
 async def update_mqtt():
-    global cell_free
+    global cell_free, battery
     if not cell_free:
         await asyncio.sleep_ms(10000)
         if not cell_free:
@@ -92,23 +88,7 @@ async def update_mqtt():
         else:
             break
     
-    # Updated screens
-    if btry[0] < 30:
-        tft.right.write(
-            tft.font,
-            f"{btry[0]:02d}%",
-            160, 8,
-            tft.red,
-            tft.black
-        )
-    else:
-        tft.right.write(
-            tft.font,
-            f"{btry[0]:02d}%",
-            160, 8,
-            tft.light_green,
-            tft.black
-        )
+    battery = btry[0]    # the screen loop draws it
     
     if gps.lock:
         await mqtt.amsg(f'{gps.pos[1][0]} {gps.pos[1][1]} {gps.pos[0][0]} {gps.pos[0][1]} {gps.spd}', "trips", qos=0, debug=True)
@@ -175,8 +155,20 @@ async def track():
     shut_down(True)
     
 # -------------------- MAIN LOOP STARTS HERE -------------------- #
+async def gps_task():
+    while True:
+        gps.update(1024)
+        await asyncio.sleep_ms(10)
+
+async def network_task():
+    await asyncio.sleep_ms(3000)    # let the screens come up first
+    while True:
+        if cell_free:
+            asyncio.create_task(update_mqtt())
+        await asyncio.sleep_ms(45_000)
+
 async def main():
-    global cell_free, rotations
+    global rotations
     # Track if requested
     if TRACK:
         await track()
@@ -184,204 +176,42 @@ async def main():
     # Max out speed
     freq(240_000_000)
     
-    # Set up screens
-    tft.fill_all(tft.black)
-    
-    tft.left.write(
-        tft.big_font,
-        b'KM/H',
-        10, 200,
-        tft.white,
-        tft.black)
-    
-    # Starting Variables
-    old_speed = 978
-    last_gc_collect = 0
-    last_cell_on = ticks_ms()-42_000
-    sat_string = ''
-    cell_free = True
-    
-    last_one_sec_time = 0
-    s_t = 0
-    
     rotations = 0
     wheel_pin = Pin(3, Pin.IN, Pin.PULL_UP)
     wheel_pin.irq(trigger=Pin.IRQ_RISING, handler=wheel_irq)
     
-        # for stopwatch
-    stop_watch_time = 0
-    stop_watch_offset = 0
-    stop_watch_running = False
+    ui = UI(tft, comms)
+    ui.draw_static()
     
     # Clear GPS Buffer
     gps.uart.read()
     
-    # Start background asyncronous touch updater
-    asyncio.create_task(comms.background_touch_updater())
+    asyncio.create_task(gps_task())
+    asyncio.create_task(network_task())
     
-    # Buttons
-    shut_down_button = Button(tft.right, 20, 240, 200, 60, tft.red, comms)
-    start_stopwatch_button = Button(tft.right, 35, 180, 75, 35, tft.light_green, comms)
-    stop_stopwatch_button = Button(tft.right, 125, 180, 75, 35, tft.red, comms)
-
-    # Button labels
-    tft.right.write(tft.small_font, "POWER OFF", 48, 255, tft.black, tft.red)
-    tft.right.write(tft.small_font, "GO", 56, 182, tft.black, tft.light_green)
-    tft.right.write(tft.small_font, "STOP", 130, 182, tft.black, tft.red)
-
-    # Fixed layout
-    tft.right.fill_rect(10, 95, 220, 2, tft.white)
-    tft.right.write(tft.small_font, "REVS", 10, 108, tft.white, tft.black)
-    tft.right.write(tft.small_font, "TIMER", 10, 142, tft.white, tft.black)
+    last_gc_collect = ticks_ms()
+    last_draw = ticks_ms() - 100
     
-    # Run loop
     while True:
-        # Update GPS Values
-        gps.update()
+        # Touch is checked every pass so buttons react immediately
+        off_held = ui.poll_touch()
         
-        # await to give the async functions a chance
-        await asyncio.sleep_ms(1)
-        
-        # Check if it has been 45 seconds, and if so update the mqtt servers
-        if last_cell_on + 45_000 < ticks_ms():
-            last_cell_on = ticks_ms()
-            if cell_free: # Ensure cell isn't alread on
-                asyncio.create_task(update_mqtt())
-                
-        # await to give the async functions a chance
-        await asyncio.sleep_ms(1)
-        
-        # Check if shutdown signal is given
-        if not shut_off_pin.value() or shut_off_pin2.value():
+        if off_held or not shut_off_pin.value() or shut_off_pin2.value():
+            tft.off()
             shut_down(True)
-            
-        # Collect GC if it is getting full
-        if ticks_ms() > last_gc_collect + 600_000:
-            print("COLLECTING GARBAGE")
-            gc.collect()
-            print("DONE GARBAGE")
-            last_gc_collect = ticks_ms()
-            
-            # await to give the async functions a chance
-            await asyncio.sleep_ms(1)
         
-        # Update screens if there is new GPS information
-        if gps.new:
-            # Don't let GPS values change while updating screens
-            gps.ban_updates()
-            
-            # Get starting time to monitor time taken to update
-            s_t = ticks_ms()
-            
-            # Speed in tenths of km/h; hide GPS drift when standing still
-            speed = gps.spd
-            tenths = int(round(speed * 10)) if speed >= 3 else 0
-            if tenths != old_speed:
-                tft.left.write(
-                    tft.speed_font,
-                    f"{tenths // 10:02d}",
-                    5, 30,
-                    tft.white,
-                    tft.black
-                )
-                tft.left.write(
-                    tft.font,
-                    f"{tenths % 10}",
-                    210, 160,
-                    tft.white,
-                    tft.black
-                )
-                old_speed = tenths
-                
-            # await to give the async functions a chance
-            await asyncio.sleep_ms(1)
-            
-            time_stamp = [f"{gps.time[0]:02d}:{gps.time[1]:02d}", f":{int(gps.time[2]):02d}"]
-            tft.right.write(
-                tft.font,
-                time_stamp[0],
-                10, 43,
-                tft.white,
-                tft.black
-            )
-            tft.right.write(
-                tft.small_font,
-                time_stamp[1],
-                134, 54,
-                tft.white,
-                tft.black
-            )
-            
-            sats = gps.sats
-            new_sat_string = f"SAT {sats[0]:02d}/{sats[1]:02d}"
-            if sat_string != new_sat_string:
-                tft.right.write(tft.small_font, new_sat_string, 10, 12, tft.white, tft.black)
-                sat_string = new_sat_string
-                
-            # await to give the async functions a chance
-            await asyncio.sleep_ms(1)
-            
-            # Print info out
-            #print(gps.time, 'gps.pos', gps.spd, gps.sats, gps.hdop, ticks_ms()-s_t, last_cell_on + 45_000 - ticks_ms(), gps.uart.any(), comms.touch_pos)
-
-            # Re-allow updates
-            gps.allow_updates()
-
-        if s_t + 100 < ticks_ms():
-            time_stamp = [f"{gps.time[0]:02d}:{gps.time[1]:02d}", f":{int(gps.time[2]):02d}"]
-            tft.right.write(
-                tft.font,
-                time_stamp[0],
-                10, 43,
-                tft.white,
-                tft.black
-            )
-            tft.right.write(
-                tft.small_font,
-                time_stamp[1],
-                134, 54,
-                tft.white,
-                tft.black
-            )
-            tft.right.write(
-                tft.small_font,
-                f"{rotations:>7d}",
-                118, 108,
-                tft.white,
-                tft.black
-            )
-            timer = f"{stop_watch_time // 60:02d}:{stop_watch_time % 60:02d}"
-            tft.right.write(
-                tft.small_font,
-                f"{timer:>7}",
-                118, 142,
-                tft.white,
-                tft.black
-            )
-            s_t = ticks_ms() + 200
-            
-        await asyncio.sleep_ms(1)
-        if shut_down_button.is_pressed():
-            print("PRESSED")
-            asyncio.create_task(check_if_i_want_to_shutdown(shut_down_button))
-            
-        if start_stopwatch_button.is_pressed():
-            stop_watch_running = True
-        elif stop_stopwatch_button.is_pressed():
-            if not stop_watch_running:
-                await asyncio.sleep_ms(400)
-                if stop_stopwatch_button.is_pressed():
-                    stop_watch_offset = 0
-            else:
-                stop_watch_running = False
-                
-        if stop_watch_running == True:
-            if stop_watch_offset == 0:
-                stop_watch_offset = ticks_ms()
-            stop_watch_time = ticks_diff(ticks_ms(), stop_watch_offset) // 1000
-        elif not stop_watch_offset:
-            stop_watch_time = 0                
-                
+        if ticks_diff(ticks_ms(), last_draw) >= 100:
+            last_draw = ticks_ms()
+            # read the parser directly so drawing never waits on the GPS port
+            ui.show_speed(gps.gps.speed[2])
+            ui.show_status(gps, battery)
+            ui.show_ride(rotations)
+        
+        if ticks_diff(ticks_ms(), last_gc_collect) > 60_000:
+            gc.collect()
+            last_gc_collect = ticks_ms()
+        
+        await asyncio.sleep_ms(15)
 
 if __name__ == '__main__':
     try:
