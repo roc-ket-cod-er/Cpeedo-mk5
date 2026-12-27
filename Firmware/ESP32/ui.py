@@ -84,7 +84,7 @@ class UI:
             self.button(name)
 
     def show_speed(self, kmh):
-        if kmh < 3:             # hide GPS drift when standing still
+        if kmh < 2:             # hide GPS drift when standing still
             kmh = 0
         tenths = min(int(round(kmh * 10)), 999)
         whole = tenths // 10
