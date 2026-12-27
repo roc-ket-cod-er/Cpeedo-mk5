@@ -36,6 +36,15 @@ class TFT:
     def black(self):
         return 0x801
     @property
+    def faded(self):
+        # leading zero: a mix of the background and text colours
+        mix = 0.12    # 0 = invisible, 1 = same as the text
+        def blend(shift, mask):
+            low = (self.black >> shift) & mask
+            high = (self.white >> shift) & mask
+            return round(low + (high - low) * mix) << shift
+        return blend(11, 31) | blend(5, 63) | blend(0, 31)
+    @property
     def white(self):
         return 0xEE55
     @property
