@@ -5,7 +5,7 @@ import tft.ui_big as BIG
 import tft.ui_mid as MID
 import tft.ui_text as TXT
 
-SPEED_MAX = 50          # km/h with every dot lit
+SPEED_MAX = 56          # km/h with every dot lit
 HOLD_TO_OFF_MS = 1000
 DOTS = 28
 
@@ -17,9 +17,10 @@ def rgb(r, g, b):
 CARD = rgb(28, 34, 48)
 TRACK = rgb(42, 50, 68)
 MUTED = rgb(132, 144, 166)
-MINT = rgb(70, 224, 170)
+MINT = rgb(30, 244, 90)
 AMBER = rgb(255, 190, 70)
 CORAL = rgb(255, 92, 96)
+FG    = rgb(230, 255, 210)
 
 
 def mix(a, b, t):
@@ -52,7 +53,7 @@ class UI:
         self.left = tft.left
         self.right = tft.right
         self.bg = tft.black
-        self.fg = tft.white
+        self.fg = FG
 
         # dot centres along a 270 degree arc
         self.dots = []
@@ -131,17 +132,17 @@ class UI:
             self.button(name)
 
     def show_speed(self, kmh):
-        if kmh < 2:             # hide GPS drift when standing still
+        if kmh < 1:             # hide GPS drift when standing still
             kmh = 0
         tenths = min(int(round(kmh * 10)), 999)
         tens, ones = divmod(tenths // 10, 10)
         y = 128 - BIG.HEIGHT // 2 - 8
 
-        # a dim leading zero keeps single digits balanced
+        # fixed cells with a 6 px gap, so the digits can never overlap
         if self.changed("tens", tens):
-            self.text(self.left, BIG, str(tens), 42, y, self.fg if tens else TRACK)
+            self.text(self.left, BIG, str(tens), 121 - BIG.MAX_WIDTH, y)
         if self.changed("ones", ones):
-            self.text(self.left, BIG, str(ones), 120, y)
+            self.text(self.left, BIG, str(ones), 119, y)
         if self.changed("tenth", tenths % 10):
             self.centred(self.left, TXT, " .%d km/h " % (tenths % 10), 120, 184, MUTED)
 
