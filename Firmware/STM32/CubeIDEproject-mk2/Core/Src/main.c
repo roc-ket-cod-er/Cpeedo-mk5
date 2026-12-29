@@ -63,7 +63,7 @@ typedef struct {
 // Power
 #define DEBUG_USB        0        // 1 = USB serial prints, and no sleeping
 #define REPORT_PERIOD_S  300      // seconds between reports
-#define UPDATE_TIMEOUT   90000    // ms before giving up on a report
+#define UPDATE_TIMEOUT   150000    // ms before giving up on a report
 #define LOW_BATT_MV      3200
 #define INA_RUN_CFG      (INA226_MODE_CONT_SHUNT_AND_BUS | INA226_VBUS_140uS | INA226_VSH_140uS | INA226_AVG_16)
 
