@@ -39,7 +39,7 @@ class MQTT(object):
             raise ValueError("No wifi object or cell object given.")
         
     async def _wifimsg(self, msg, feed, qos, show=False):
-        if self.wifi_setup:
+        if self.wifi_setup and self.wifi.wifi_info:
             if self.wifi.is_on:
                 started = 'on'
             else:

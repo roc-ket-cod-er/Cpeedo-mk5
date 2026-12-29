@@ -182,7 +182,9 @@ class UI:
             self.text(self.right, TXT, s, 180 - width(TXT, s), 20 - TXT.HEIGHT // 2, MUTED)
 
         t = gps.gps.timestamp
-        clock = "%02d:%02d" % (t[0], t[1])
+        t_hrs = t[0]%12 or 12
+        
+        clock = "%02d:%02d" % (t_hrs, t[1])#"pm" if t[0] > 11 else "am")
         if self.changed("clock", clock):
             self.centred(self.right, MID, clock, 120, 50)
 

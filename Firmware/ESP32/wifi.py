@@ -6,42 +6,18 @@ import uasyncio as asyncio
 
 class Wifi(object):
     def __init__(self, ssid=None, password=None, on=False):
-        try:
-            from secrets import wifi_info, client_id, key, user_name
-            self.no_info=False
-        except ImportError as e:
-            self.no_info=True
-            
-        self.wlan = WLAN(STA_IF)
-        self.wlan.active(on)
-        self._scan_start = _thread.allocate_lock()
-        self._scan_start.acquire()
-        self._scan_complete = asyncio.ThreadSafeFlag()
-        self._scan_thread = _thread.start_new_thread(self._scan, ())
-        self._scan_results = None
-        
-        self.is_connected_to_mqtt = False
-        
-        self.connected_to = None
-        
-        if not self.no_info:
-            self.client = MQTTClient(client_id=client_id+'-wifi', 
-                        server='io.adafruit.com', 
-                        user=user_name, 
-                        password=key,
-                        ssl=False)
-            self.wifi_info = wifi_info
-            self.username = user_name     
-        else:
-            self.client = None
-            if ssid != None:
-                self.ssid = ssid
-            else:
-                raise ValueError("No SSID Provided")
-            if password != None:
-                self.password = password
-            else:
-                raise ValueError("No Password Provided")
+        import secrets
+        self.no_info = False
+        self.wifi_info = getattr(secrets, "wifi_info", {})   # optional
+        if ssid is not None:
+            self.wifi_info = {ssid: password}
+
+        self.client = MQTTClient(client_id=secrets.client_id+'-wifi',
+                    server='io.adafruit.com',
+                    user=secrets.user_name,
+                    password=secrets.key,
+                    ssl=False)
+        self.username = secrets.user_name
         
     def on(self):
         self.wlan.active(True)
