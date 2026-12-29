@@ -1,5 +1,5 @@
 from machine import UART, Pin
-from time import sleep_ms, ticks_ms, ticks_diff
+from time import sleep_ms, ticks_ms, ticks_diff, ticks_add
 import secrets
 import uasyncio as asyncio
 
@@ -183,6 +183,10 @@ class Cell(object):
         self.pwrkey.value(1)
         await asyncio.sleep_ms(1500)
         self.pwrkey.value(0)
+        # wait for it to really power down, so nobody pulses PWRKEY again
+        start = ticks_ms()
+        while self.is_on and ticks_diff(ticks_ms(), start) < 5000:
+            await asyncio.sleep_ms(100)
     
     def off(self, shush=False, hold=True):
         if self.is_off:
@@ -195,7 +199,9 @@ class Cell(object):
         sleep_ms(1300)
         self.pwrkey.value(0)
         if hold:
-            sleep_ms(2000)
+            start = ticks_ms()
+            while self.is_on and ticks_diff(ticks_ms(), start) < 5000:
+                sleep_ms(100)
             
     def turn_off(self, shush=False, hold=True):
         self.off(shush=False, hold=True)
@@ -219,6 +225,10 @@ class Cell(object):
     def is_connected(self):
         return self.connected()
 
+    def _check(self, deadline):
+        if ticks_diff(deadline, ticks_ms()) < 0:
+            raise OSError("no cell service")
+    
     def connect(self, server, url='', force=False, deb=True):
         if url.endswith("/"):
             url = url[:-1]
@@ -226,7 +236,9 @@ class Cell(object):
         if not self.is_on:
             self.power_on()
             
-        while "99,99" in self.at("CSQ"):		# signal
+        deadline = ticks_add(ticks_ms(), 30_000)
+        while "99,99" in (self.at("CSQ") or "99,99"):		# signal
+            self._check(deadline)
             sleep_ms(50)
             
         mqtt = ['io', 'adafruit', 'mqtt']
@@ -248,7 +260,8 @@ class Cell(object):
 
         self.at("CEREG?", show=deb)		#signal type
 
-        while "NO SERVICE" in self.at("CPSI?", show=deb):
+        while "NO SERVICE" in (self.at("CPSI?", show=deb) or "NO SERVICE"):
+            self._check(deadline)
             self.at("CSQ", show=deb)
             self.at("CEREG?", show=deb) 
             sleep_ms(100)
@@ -281,7 +294,9 @@ class Cell(object):
         if not self.is_on:
             await self.aon()
             
-        while "99,99" in await self.aat("CSQ"):		# signal
+        deadline = ticks_add(ticks_ms(), 30_000)
+        while "99,99" in (await self.aat("CSQ") or "99,99"):		# signal
+            self._check(deadline)
             await asyncio.sleep_ms(100)
             
         mqtt = ['io', 'adafruit', 'mqtt']
@@ -304,7 +319,8 @@ class Cell(object):
         if show:
             await self.aat("CEREG?", show=True)		#signal type
 
-        while "NO SERVICE" in self.at("CPSI?"):
+        while "NO SERVICE" in (self.at("CPSI?") or "NO SERVICE"):
+            self._check(deadline)
             '''self.at("CSQ")
             self.at("CEREG?")'''
             await asyncio.sleep_ms(100)

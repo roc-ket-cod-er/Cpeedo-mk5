@@ -60,6 +60,13 @@ typedef struct {
 // Others
 #define wake_pause  1000
 
+// Power
+#define DEBUG_USB        0        // 1 = USB serial prints, and no sleeping
+#define REPORT_PERIOD_S  300      // seconds between reports
+#define UPDATE_TIMEOUT   90000    // ms before giving up on a report
+#define LOW_BATT_MV      3200
+#define INA_RUN_CFG      (INA226_MODE_CONT_SHUNT_AND_BUS | INA226_VBUS_140uS | INA226_VSH_140uS | INA226_AVG_16)
+
 #define MAX(a, b) (((a) > (b)) ? (a) : (b))
 
 /* USER CODE END PD */
@@ -98,6 +105,8 @@ CST328_HandleTypeDef touch;
 // SPI
 uint8_t tx_buf[5] = "HELLO";
 uint8_t rx_buf[5];
+
+volatile uint8_t report_due = 1;	// report once at boot
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -120,6 +129,7 @@ int read_io(io pin) {
 }
 
 void print(char* text, ...) {
+	if (!DEBUG_USB) return;
 	ux_device_stack_tasks_run();
 	char buffer[1024];
 	va_list args;
@@ -152,6 +162,115 @@ int current_ma() {
 
 int voltage_mv() {
 	return (int)(INA226_getBusV(&hi2c1, INA226_ADDRESS));
+}
+
+void esp_power_off(void) {
+	write_io(ESP_PWR, OFF);
+	write_io(TX, OFF);
+	write_io(LED, OFF);
+	write_io(TP1_RST, OFF);			// don't back-power the ESP rail
+	HAL_SPI_DeInit(&hspi1);			// same for the SPI lines
+	esp_on = false;
+	update = 0;
+}
+
+void esp_power_on(uint8_t tracking) {
+	MX_SPI1_Init();
+	write_io(TP1_RST, ON);
+	write_io(ESP_PWR, ON);
+	write_io(TX, tracking);			// high = tracking boot
+	HAL_Delay(wake_pause);
+	esp_on = true;
+	update = tracking;
+	esp_on_ticks = HAL_GetTick();
+}
+
+// RTC wake-up timer from LSI, set up directly so the .ioc needs no changes
+void rtc_wakeup_init(void) {
+	RCC_OscInitTypeDef osc = {0};
+	RCC_PeriphCLKInitTypeDef clk = {0};
+
+	__HAL_RCC_PWR_CLK_ENABLE();
+	HAL_PWR_EnableBkUpAccess();
+	osc.OscillatorType = RCC_OSCILLATORTYPE_LSI;
+	osc.LSIState = RCC_LSI_ON;
+	osc.LSIDiv = RCC_LSI_DIV1;
+	osc.PLL.PLLState = RCC_PLL_NONE;
+	if (HAL_RCC_OscConfig(&osc) != HAL_OK) Error_Handler();
+	clk.PeriphClockSelection = RCC_PERIPHCLK_RTC;
+	clk.RTCClockSelection = RCC_RTCCLKSOURCE_LSI;
+	if (HAL_RCCEx_PeriphCLKConfig(&clk) != HAL_OK) Error_Handler();
+	__HAL_RCC_RTC_ENABLE();
+	__HAL_RCC_RTCAPB_CLK_ENABLE();
+	__HAL_RCC_RTCAPB_CLKAM_ENABLE();
+
+	RTC->WPR = 0xCA;
+	RTC->WPR = 0x53;
+	RTC->ICSR |= RTC_ICSR_INIT;
+	while (!(RTC->ICSR & RTC_ICSR_INITF)) {}
+	RTC->PRER = (127UL << 16) | 249UL;		// 32 kHz -> 1 Hz
+	RTC->ICSR &= ~RTC_ICSR_INIT;
+	RTC->CR &= ~(RTC_CR_WUTE | RTC_CR_WUTIE);
+	while (!(RTC->ICSR & RTC_ICSR_WUTWF)) {}
+	RTC->WUTR = REPORT_PERIOD_S - 1;
+	RTC->CR = (RTC->CR & ~RTC_CR_WUCKSEL) | RTC_CR_WUCKSEL_2;	// 1 Hz clock
+	RTC->SCR = RTC_SCR_CWUTF;
+	RTC->CR |= RTC_CR_WUTIE | RTC_CR_WUTE;
+	RTC->WPR = 0xFF;
+
+	HAL_NVIC_SetPriority(RTC_IRQn, 5, 0);
+	HAL_NVIC_EnableIRQ(RTC_IRQn);
+}
+
+void wake_pins_init(void) {
+	GPIO_InitTypeDef g = {0};
+
+	g.Pin = IN2_Pin;				// button (PB12)
+	g.Mode = GPIO_MODE_IT_FALLING;
+	g.Pull = GPIO_PULLUP;
+	HAL_GPIO_Init(GPIOB, &g);
+	HAL_NVIC_SetPriority(EXTI12_IRQn, 5, 0);
+	HAL_NVIC_EnableIRQ(EXTI12_IRQn);
+
+	g.Pin = SPI1_CS_Pin;			// don't leave it floating
+	g.Mode = GPIO_MODE_INPUT;
+	g.Pull = GPIO_PULLDOWN;
+	HAL_GPIO_Init(SPI1_CS_GPIO_Port, &g);
+
+	// switched sensor supplies: hold them off
+	g.Mode = GPIO_MODE_OUTPUT_PP;
+	g.Pull = GPIO_NOPULL;
+	g.Speed = GPIO_SPEED_FREQ_LOW;
+	__HAL_RCC_GPIOA_CLK_ENABLE();
+	HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4 | GPIO_PIN_5, GPIO_PIN_RESET);
+	g.Pin = GPIO_PIN_4 | GPIO_PIN_5;	// compass, e-ink
+	HAL_GPIO_Init(GPIOA, &g);
+	HAL_GPIO_WritePin(GPIOD, GPIO_PIN_7, GPIO_PIN_RESET);
+	g.Pin = GPIO_PIN_7;					// IMU
+	HAL_GPIO_Init(GPIOD, &g);
+}
+
+// Stop 2 until the RTC or the button wakes us
+void sleep_until_event(void) {
+	INA226_setConfig(&hi2c1, INA226_ADDRESS, INA226_MODE_POWER_DOWN);
+	HAL_SuspendTick();
+	__disable_irq();				// a late event stays pending and ends WFI
+	if (!report_due && read_io(ON_OFF)) {
+		HAL_PWREx_EnterSTOP2Mode(PWR_STOPENTRY_WFI);
+	}
+	__enable_irq();
+	SystemClock_Config();
+	HAL_ResumeTick();
+	INA226_setConfig(&hi2c1, INA226_ADDRESS, INA_RUN_CFG);
+	HAL_Delay(10);					// wait for a fresh reading
+}
+
+// Battery voltage for the ESP32: header, value, inverted value
+void send_battery(void) {
+	uint16_t mv = voltage_mv();
+	uint8_t out[5] = {0xB5, mv >> 8, mv & 0xFF, ~(mv >> 8), ~(mv & 0xFF)};
+	uint8_t in[5];
+	HAL_SPI_TransmitReceive(&hspi1, out, in, 5, 20);
 }
 /* USER CODE END PFP */
 
@@ -195,55 +314,36 @@ int main(void)
   MX_SPI1_Init();
   MX_I2C2_Init();
   /* USER CODE BEGIN 2 */
-  INA226_setConfig(&hi2c1, INA226_ADDRESS, INA226_MODE_CONT_SHUNT_AND_BUS | INA226_VBUS_140uS | INA226_VBUS_140uS | INA226_AVG_1024);
-  SystemClock_ConfigUSB();
+  INA226_setConfig(&hi2c1, INA226_ADDRESS, INA_RUN_CFG);
   clock_state = MHz48;
 
-  MX_USB_OTG_FS_PCD_Init();
+  if (DEBUG_USB) {
+	  MX_USB_OTG_FS_PCD_Init();
+  }
 
-  write_io(ESP_PWR, OFF);
-  write_io(LED, OFF);
   write_io(INA_PWR, ON);
-  write_io(TP1_RST, ON);
-
   CST328_InitHandle(&touch, &hi2c2, 240, 320);
   touch.rst_port = GPIOE;
   touch.rst_pin = GPIO_PIN_15;
 
-  uint32_t start = HAL_GetTick();
-  while (HAL_GetTick() < start + 1500) {
-	  if (HAL_GetTick()%10 == 0 && last_printed_tick != HAL_GetTick()) {
-		  sprintf((char*)buffer, "Current: %d\n", current_ua());
-		  print(buffer);
-		  last_printed_tick = HAL_GetTick();
-	  }
-  }
-
-  //SystemClock_Config();
-  //clock_state = lwPWR;
-  write_io(INA_PWR, ON);
-
-  last_update_tick = HAL_GetTick() - 295000;
+  wake_pins_init();
+  esp_power_off();
+  rtc_wakeup_init();
+  HAL_Delay(10);
 
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1) {
-	  ux_device_stack_tasks_run();
-	  if (esp_on && !update) {
-		HAL_SPI_TransmitReceive(
-			&hspi1,
-			tx_buf,
-			rx_buf,
-			5,
-			3
-		);
-	  }
-	  if (esp_on) {
-	      CST328_ReadData(&touch);
+	  if (DEBUG_USB) ux_device_stack_tasks_run();
+
+	  if (esp_on && update) {
+		  send_battery();
+	  } else if (esp_on) {
+		  HAL_SPI_TransmitReceive(&hspi1, tx_buf, rx_buf, 5, 3);
+		  CST328_ReadData(&touch);
 		  if (touch.touchPoints[0].state) {
-			  print("X: %03d Y: %03d\n", touch.touchPoints[0].x, touch.touchPoints[0].y);
 			  tx_buf[0] = 255;
 			  tx_buf[1] = touch.touchPoints[0].x % 256;
 			  tx_buf[2] = touch.touchPoints[0].x-256 > 255;
@@ -252,109 +352,83 @@ int main(void)
 		  } else {
 			  tx_buf[0] = 0;
 		  }
-
 	  }
 
-	  if (HAL_GetTick() >= last_printed_tick + 500) {
-		  print("Current: %d µA\nVoltage: %d mV\nTime Diff: %lums\n\n", current_ua(), voltage_mv(), HAL_GetTick() - last_printed_tick);
-		  last_printed_tick += 500;
+	  if (DEBUG_USB && HAL_GetTick() >= last_printed_tick + 500) {
+		  print("Current: %d uA\nVoltage: %d mV\n\n", current_ua(), voltage_mv());
+		  last_printed_tick = HAL_GetTick();
 	  }
-	  // TURN OFF ESP32 - if ESP32 sends turn_off signal, turn it off.
-	  if(read_io(RX)) {
-		  print("rxing\n");
-		  HAL_Delay(10); 							// Pause to see if it was accidental
-		  if (read_io(RX)) {						// Re-check to see if it is still on
+
+	  // ESP32 asks to be turned off
+	  if (esp_on && read_io(RX)) {
+		  HAL_Delay(10);
+		  if (read_io(RX)) {
 			  if (HAL_GetTick() < esp_on_ticks + 100) {
+				  uint8_t mode = update;
 				  write_io(ESP_PWR, OFF);
 				  HAL_Delay(10);
-				  write_io(ESP_PWR, ON);
-				  HAL_Delay(wake_pause);
-				  esp_on_ticks = HAL_GetTick();
+				  esp_power_on(mode);
 			  } else {
-				  write_io(ESP_PWR, OFF);			// Shut it off
-				  write_io(LED, OFF);				// Turn off LED
-				  write_io(TX, OFF);				// Stop telling the ESP32 to shut off
-				  esp_on = false;					// Register the ESP32 is now off
+				  esp_power_off();
 				  HAL_Delay(10);
 			  }
 		  }
 	  }
 
-	  // TURN ON/OFF ESP32
-	  if(!read_io(ON_OFF)) {
-		  print("ON/OFF\n");
+	  // Button
+	  if (!read_io(ON_OFF)) {
 		  if (esp_on && update) {
-			  write_io(ESP_PWR, OFF);
-			  esp_on = false;
+			  esp_power_off();
 			  HAL_Delay(50);
 		  }
 		  if (!esp_on) {
-			  write_io(ESP_PWR, ON);				// Turn on ESP32 Regulator
-			  write_io(TX, OFF);					// Stop telling the ESP32 to shut off
-			  HAL_Delay(wake_pause);				// Wait for ESP32 to initialize, avoid turning it back off
-			  esp_on = true;
-			  esp_on_ticks = HAL_GetTick();
-			  update = 0;
-			  for (uint16_t i = 0; i < 128; i++) {
-			      if (HAL_I2C_IsDeviceReady(&hi2c2, (i << 1), 3, 5) == HAL_OK) {
-			          print("Device found at 0x%02X\n", i);
-			      }
+			  esp_power_on(0);
+		  } else {
+			  write_io(TX, ON);		// ask ESP32 to shut down
+			  write_io(LED, ON);
+		  }
+	  }
+
+	  // Scheduled report
+	  if (report_due) {
+		  report_due = 0;
+		  if (!esp_on) esp_power_on(1);
+	  }
+
+	  // Report hung: give up until the next slot
+	  if (esp_on && update && HAL_GetTick() - esp_on_ticks > UPDATE_TIMEOUT) {
+		  esp_power_off();
+	  }
+
+	  // Low battery
+	  if (voltage_mv() < LOW_BATT_MV) {
+		  if (esp_on) {
+			  if (update) {				// reboot normally so it can shut down cleanly
+				  esp_power_off();
+				  HAL_Delay(100);
+				  esp_power_on(0);
+				  HAL_Delay(5000);
 			  }
-		  } else {
-			  // If ESP32 is on, send it the signal to turn off.
-			  write_io(TX, ON);						// Send off signal to ESP32
-			  write_io(LED, ON);					// Turn on LED
+			  write_io(TX, ON);
+			  write_io(LED, ON);
+			  HAL_Delay(15000);
 		  }
-	  }
-
-	  if (HAL_GetTick() > last_update_tick + 300000) {
-		  if (!esp_on) {
-			  print("LOGGING!\n");
-			  write_io(ESP_PWR, ON);					// Turn on ESP32 Regulator
-			  write_io(TX, ON);							// Tell ESP32 to Track
-			  HAL_Delay(wake_pause);					// Wait for ESP32 to initialize, avoid turning it back off
-			  esp_on = true;
-			  esp_on_ticks = HAL_GetTick();
-			  update = 1;
-			  last_update_tick += 300000;
-		  } else {
-			  last_update_tick += 300000;
-		  }
-	  }
-
-	  if (esp_on && esp_on_ticks + 90000 < HAL_GetTick() && update) {
-		  print("ESP Update Timeout. Rebooting...\n");
-		  write_io(ESP_PWR, OFF);				// Shut it off
-		  write_io(LED, ON);					// Turn on LED
-		  write_io(TX, ON);						// Tell ESP32 to Track
-		  HAL_Delay(1000);
-		  write_io(ESP_PWR, ON);
-		  HAL_Delay(wake_pause);
-		  esp_on_ticks = HAL_GetTick();
-	  }
-
-	  if (voltage_mv() < 3200) {
-		  print("SHUTING DOWN: %d mV\n", voltage_mv());
-		  write_io(LED, ON);					// Turn on LED
-
-		  if (update) {
-			  write_io(ESP_PWR, OFF);		// Turn of ESP32
-			  write_io(TX, OFF);			// Stop Telling it to update/shut down
-			  HAL_Delay(100);				// Wait for it to turn off
-			  write_io(ESP_PWR, ON);		// Turn it on
-			  HAL_Delay(wake_pause+5000);	// Pause for it to boot
-		  }
-
-		  // Enter standby
-		  write_io(TX, ON);						// Send off signal to ESP32
+		  esp_power_off();
 		  write_io(INA_PWR, OFF);
-
-		  HAL_Delay(15000);
-
-		  write_io(ESP_PWR, OFF);
-		  write_io(LED, OFF);
+		  HAL_NVIC_DisableIRQ(RTC_IRQn);
+		  RTC->WPR = 0xCA;
+		  RTC->WPR = 0x53;
+		  RTC->CR &= ~(RTC_CR_WUTE | RTC_CR_WUTIE);
+		  RTC->WPR = 0xFF;
+		  // keep the ESP32 regulator disabled in Standby
+		  HAL_PWREx_EnableGPIOPullDown(PWR_GPIO_C, PWR_GPIO_BIT_5);
+		  HAL_PWREx_EnablePullUpPullDownConfig();
 		  HAL_PWR_EnterSTANDBYMode();
-		}
+	  }
+
+	  if (!esp_on && !DEBUG_USB && read_io(ON_OFF)) {
+		  sleep_until_event();
+	  }
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -734,6 +808,17 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+void RTC_IRQHandler(void)
+{
+  RTC->SCR = RTC_SCR_CWUTF;
+  report_due = 1;
+}
+
+void EXTI12_IRQHandler(void)
+{
+  __HAL_GPIO_EXTI_CLEAR_IT(IN2_Pin);		// waking is all we need
+}
+
 void SystemClock_ConfigUSB(void)
 {
   RCC_OscInitTypeDef RCC_OscInitStruct = {0};

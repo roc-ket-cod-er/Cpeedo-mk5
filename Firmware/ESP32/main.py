@@ -14,6 +14,7 @@ from wifi import Wifi
 from sim7080g import Cell
 from mqtt import MQTT
 from spi_comms import Comms
+import secrets
 
 # Check if boot was for tracking or for 
 track_pin = Pin(44, Pin.IN)
@@ -76,82 +77,97 @@ async def update_mqtt():
         if not cell_free:
             return False
     cell_free = False
-    # Connect to mqtt
-    await cell.aon()
+    try:
+        # Connect to mqtt
+        await cell.aon()
     
-    btry = await cell.abtry()
+        btry = await cell.abtry()
     
-    for i in range(5):
-        if btry == [-1,-1]:
-            await asyncio.sleep_ms(5)
-            btry = await cell.abtry()
-        else:
+        for i in range(5):
+            if btry == [-1,-1]:
+                await asyncio.sleep_ms(5)
+                btry = await cell.abtry()
+            else:
+                break
+    
+        battery = btry[0]    # the screen loop draws it
+    
+        if gps.lock:
+            await mqtt.amsg(f'{gps.pos[1][0]} {gps.pos[1][1]} {gps.pos[0][0]} {gps.pos[0][1]} {gps.spd}', "trips", qos=0, debug=True)
+    
+        await cell.aoff()
+    except OSError as e:
+        print(e)
+    finally:
+        cell_free = True
+
+def read_battery():
+    # battery mV from the STM32: header, value, inverted value
+    for _ in range(100):
+        r = comms.read_bytes()
+        if r[0] == 0xB5 and r[1] ^ r[3] == 0xFF and r[2] ^ r[4] == 0xFF:
+            return (r[1] << 8) | r[2]
+        sleep_ms(7)
+    return -1
+
+async def try_home(info):
+    ssid = getattr(secrets, "home_ssid", None)
+    if not ssid:
+        return False
+    wifi.on()
+    try:
+        if await wifi._connect(ssid, secrets.wifi_info[ssid], timeout=6):
+            if wifi.connect_to_mqtt():
+                wifi.msg(f"home {info}", "other-info", qos=1)
+                wifi.client.disconnect()
+                return True
+    except Exception as e:
+        print(e)
+    wifi.off()
+    return False
+
+async def track_away(st, info):
+    cell.on()    # registers while GPS looks for a fix
+
+    while ticks_diff(ticks_ms(), st) < 25_000:
+        gps.update(4096)
+        if gps.sats[0] > 5:
             break
-    
-    battery = btry[0]    # the screen loop draws it
-    
+        sleep_ms(20)
+
+    while ticks_diff(ticks_ms(), st) < 40_000:
+        sleep_ms(20)
+        gps.update(4096)
+        if gps.lock:
+            break
+
+    gps.ban_updates()
+    waited = ticks_diff(ticks_ms(), st) // 1000
+    stats = f'{"/".join(map(str, gps.sats))}s {gps.gps.hdop} hdop {info} waited: {waited}s'
+
     if gps.lock:
-        await mqtt.amsg(f'{gps.pos[1][0]} {gps.pos[1][1]} {gps.pos[0][0]} {gps.pos[0][1]} {gps.spd}', "trips", qos=0, debug=True)
-    
-    await cell.aoff()
-    cell_free = True
+        gps.off()
+        await mqtt.amsg(f"{gps.pos[1][0]}", "latitude", prefer="cell")
+        await mqtt.amsg(f"{gps.pos[0][0]}", "longitude", prefer="cell")
+        await mqtt.amsg(f"{round(gps.speed, 2)}km/h {stats}", "other-info", prefer="cell")
+    else:
+        cell.send_message(f"NO LOCK: {stats}", feed="other-info")
 
 # ---------------- TRACKING CODE STARTS HERE ----------------- #
 async def track():
     try:
         freq(80_000_000)
         st = ticks_ms()
-        while ticks_ms() < 25_000 + st:
-            gps.update(4096)
-            if gps.sats[0] > 5:
-                break
-            print(gps.sats)
-            sleep_ms(20)
-        
-        cell.on()
-        wifi.on()
-        
-        while ticks_ms() < 40_000 + st:
-            sleep_ms(20)
-            gps.update(4096)
-            if gps.lock:
-                break
-        
-        gps.ban_updates()
-        bat_list = cell.at('CBC').split(',')
-        if gps.lock:
+        modem_was_on = cell.is_on    # should always be False
+        info = f"{read_battery()}mV modem_was_on={modem_was_on}"
+        if await try_home(info):
             gps.off()
-            
-            await mqtt.amsg(
-                f"{gps.pos[1][0]}",
-                "latitude"
-            )
-            
-            cell_offing = False
-            if wifi.is_connected_to_wifi:
-                print("turning off")
-                cell_offing = True
-                cell_off_func = asyncio.create_task(cell.aoff())
-                
-            await mqtt.amsg(
-                f"{gps.pos[0][0]}",
-                "longitude"
-            )
-            
-            await mqtt.amsg(
-                f"{"/".join(map(str, gps.sats))}s {round(gps.speed, 2)}km/h {gps.gps.hdop} hdop {bat_list[1]}% ({bat_list[2][:-8]}mV) waited: {(ticks_ms()-st)//1000}s",
-                feed='other-info'
-            )
-            if cell_offing:
-                while not cell_off_func.done():
-                    await asyncio.sleep_ms(10)
         else:
-            cell.send_message(f"NO LOCK: {"/".join(map(str, gps.sats))}s {gps.gps.hdop} hdop {bat_list[1]}% ({bat_list[2][:-8]}mV) waited: {(ticks_ms()-st)//1000}s", feed='other-info')
-    except Exception as e:
-        print(e)
-        shut_down(True)
+            await track_away(st, info)
     except KeyboardInterrupt:
         return
+    except Exception as e:
+        print(e)
     shut_down(True)
     
 # -------------------- MAIN LOOP STARTS HERE -------------------- #
