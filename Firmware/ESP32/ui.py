@@ -1,8 +1,48 @@
 """Screen layout and touch handling. Only things that changed get redrawn."""
+from math import sin, cos, radians
 from time import ticks_ms, ticks_diff
+import tft.ui_big as BIG
+import tft.ui_mid as MID
+import tft.ui_text as TXT
 
-SPEED_BAR_MAX = 50      # km/h for a full bar
+SPEED_MAX = 50          # km/h with every dot lit
 HOLD_TO_OFF_MS = 1000
+DOTS = 28
+
+
+def rgb(r, g, b):
+    return (r & 0xF8) << 8 | (g & 0xFC) << 3 | b >> 3
+
+
+CARD = rgb(28, 34, 48)
+TRACK = rgb(42, 50, 68)
+MUTED = rgb(132, 144, 166)
+MINT = rgb(70, 224, 170)
+AMBER = rgb(255, 190, 70)
+CORAL = rgb(255, 92, 96)
+
+
+def mix(a, b, t):
+    return rgb(*[int(p + (q - p) * t) for p, q in zip(a, b)])
+
+
+def dot_colour(i):
+    t = i / (DOTS - 1)
+    if t < 0.5:
+        return mix((70, 224, 170), (255, 190, 70), t * 2)
+    return mix((255, 190, 70), (255, 92, 96), t * 2 - 1)
+
+
+def width(font, s):
+    return sum(font.WIDTHS[font.MAP.index(c)] for c in s)
+
+
+def round_rect(screen, x, y, w, h, r, colour):
+    screen.fill_rect(x, y + r, w, h - 2 * r, colour)
+    for row in range(r):
+        inset = r - int((r * r - (r - row - 0.5) ** 2) ** 0.5 + 0.5)
+        screen.fill_rect(x + inset, y + row, w - 2 * inset, 1, colour)
+        screen.fill_rect(x + inset, y + h - 1 - row, w - 2 * inset, 1, colour)
 
 
 class UI:
@@ -11,23 +51,25 @@ class UI:
         self.comms = comms
         self.left = tft.left
         self.right = tft.right
-
-        # Palette (change colours here)
         self.bg = tft.black
         self.fg = tft.white
-        self.good = tft.light_green
-        self.warn = tft.red
-        self.faded = tft.faded
+
+        # dot centres along a 270 degree arc
+        self.dots = []
+        for i in range(DOTS):
+            a = radians(225 + 270 * i / (DOTS - 1))
+            self.dots.append((int(120.5 + 109 * sin(a)), int(128.5 - 109 * cos(a))))
 
         self.cache = {}
-        self.bar_width = 0
+        self.lit = 0
+        self.top = 0
 
         self.timer_running = False
-        self.timer_total = 0        # ms from earlier runs
+        self.timer_total = 0
         self.timer_start = 0
 
         self.touching = False
-        self.active = None          # button under the finger
+        self.active = None
         self.press_start = 0
         self.hold_width = 0
 
@@ -50,36 +92,41 @@ class UI:
                      self.fg if fg is None else fg,
                      self.bg if bg is None else bg)
 
+    def centred(self, screen, font, s, cx, y, fg=None, bg=None):
+        self.text(screen, font, s, cx - width(font, s) // 2, y, fg, bg)
+
     def button(self, name, pressed=False):
         x, y, w, h = self.buttons[name]
         if name == "go":
             label = "Pause" if self.timer_running else "Start"
-            color = self.warn if self.timer_running else self.good
+            fill, ink = AMBER if self.timer_running else MINT, self.bg
         elif name == "reset":
-            label, color = "Reset", self.good
+            label, fill, ink = "Reset", CARD, self.fg
         else:
-            label, color = "Power off", self.warn
+            label, fill, ink = "Hold to power off", CARD, CORAL
         if pressed:
-            color = self.fg
-        self.right.fill_rect(x, y, w, h, color)
-        self.text(self.right, self.tft.small_font, label,
-                  x + (w - 16 * len(label)) // 2, y + (h - 30) // 2,
-                  self.bg, color)
+            fill, ink = self.fg, self.bg
+        round_rect(self.right, x, y, w, h, 14, fill)
+        self.centred(self.right, TXT, label, x + w // 2, y + (h - TXT.HEIGHT) // 2, ink, fill)
+
+    def dot(self, i, colour):
+        x, y = self.dots[i]
+        round_rect(self.left, x - 6, y - 6, 13, 13, 6, colour)
 
     # ---------- screens ----------
     def draw_static(self):
         self.tft.fill_all(self.bg)
         self.cache = {}
-        self.bar_width = 0
+        self.lit = 0
 
-        self.text(self.left, self.tft.font, "km/h", 12, 180)
-        self.left.fill_rect(10, 270, 220, 2, self.fg)
-        self.text(self.left, self.tft.small_font, "0", 10, 278)
-        self.text(self.left, self.tft.small_font, str(SPEED_BAR_MAX), 198, 278)
+        for i in range(DOTS):
+            self.dot(i, TRACK)
+        round_rect(self.left, 8, 248, 224, 64, 16, CARD)
+        self.text(self.left, TXT, "Top", 24, 268, MUTED, CARD)
 
-        self.right.fill_rect(8, 98, 224, 2, self.fg)
-        self.text(self.right, self.tft.small_font, "Ride time", 48, 108)
-        self.text(self.right, self.tft.small_font, "Turns", 8, 186)
+        round_rect(self.right, 8, 100, 224, 112, 16, CARD)
+        self.centred(self.right, TXT, "Ride time", 120, 109, MUTED, CARD)
+        self.text(self.right, TXT, "Wheel turns", 22, 184, MUTED, CARD)
         for name in self.buttons:
             self.button(name)
 
@@ -87,43 +134,56 @@ class UI:
         if kmh < 2:             # hide GPS drift when standing still
             kmh = 0
         tenths = min(int(round(kmh * 10)), 999)
-        whole = tenths // 10
+        tens, ones = divmod(tenths // 10, 10)
+        y = 128 - BIG.HEIGHT // 2 - 8
 
-        if self.changed("whole", whole):
-            font = self.tft.speed_font
-            tens, ones = divmod(whole, 10)
-            # a faded leading zero keeps single digits balanced
-            if self.changed("tens", tens):
-                self.text(self.left, font, str(tens), 10, 24,
-                          self.fg if tens else self.faded)
-            if self.changed("ones", ones):
-                self.text(self.left, font, str(ones), 120, 24)
+        # a dim leading zero keeps single digits balanced
+        if self.changed("tens", tens):
+            self.text(self.left, BIG, str(tens), 42, y, self.fg if tens else TRACK)
+        if self.changed("ones", ones):
+            self.text(self.left, BIG, str(ones), 120, y)
         if self.changed("tenth", tenths % 10):
-            self.text(self.left, self.tft.font, ".%d" % (tenths % 10), 180, 180)
+            self.centred(self.left, TXT, " .%d km/h " % (tenths % 10), 120, 184, MUTED)
 
-        # bar: only paint the part that grew or shrank
-        width = min(220, int(220 * kmh / SPEED_BAR_MAX))
-        if width > self.bar_width:
-            self.left.fill_rect(10 + self.bar_width, 242, width - self.bar_width, 26, self.good)
-        elif width < self.bar_width:
-            self.left.fill_rect(10 + width, 242, self.bar_width - width, 26, self.bg)
-        self.bar_width = width
+        # only repaint the dots that changed
+        lit = min(DOTS, int(DOTS * kmh / SPEED_MAX + 0.5))
+        for i in range(self.lit, lit):
+            self.dot(i, dot_colour(i))
+        for i in range(lit, self.lit):
+            self.dot(i, TRACK)
+        self.lit = lit
+
+        self.top = max(self.top, tenths)
+        if self.changed("top", self.top):
+            s = "%d.%d" % divmod(self.top, 10)
+            self.left.fill_rect(130, 262, 90, MID.HEIGHT, CARD)
+            self.text(self.left, MID, s, 218 - width(MID, s), 262, self.fg, CARD)
 
     def show_status(self, gps, battery):
-        fix = gps.lock
-        label = "GPS %d" % gps.gps.satellites_in_use if fix else "No GPS"
+        fix = bool(gps.lock)
+        label = "%d sats" % gps.gps.satellites_in_use if fix else "No GPS"
         if self.changed("gps", label):
-            self.text(self.right, self.tft.small_font, "%-6s" % label, 8, 8,
-                      self.good if fix else self.warn)
+            self.right.fill_rect(8, 8, 130, 26, self.bg)
+            round_rect(self.right, 12, 15, 10, 10, 5, MINT if fix else CORAL)
+            self.text(self.right, TXT, label, 30, 20 - TXT.HEIGHT // 2, MUTED)
+
         if self.changed("battery", battery):
             known = battery >= 0
-            label = "%d%%" % battery if known else "--%"
-            self.text(self.right, self.tft.small_font, "%4s" % label, 168, 8,
-                      self.warn if known and battery < 30 else self.good)
+            colour = CORAL if known and battery < 30 else MINT
+            self.right.fill_rect(130, 8, 110, 26, self.bg)
+            # battery icon
+            round_rect(self.right, 188, 11, 40, 19, 4, MUTED)
+            self.right.fill_rect(228, 17, 3, 7, MUTED)
+            self.right.fill_rect(190, 13, 36, 15, self.bg)
+            if known:
+                self.right.fill_rect(192, 15, max(2, 32 * min(battery, 100) // 100), 11, colour)
+            s = "%d%%" % battery if known else "--"
+            self.text(self.right, TXT, s, 180 - width(TXT, s), 20 - TXT.HEIGHT // 2, MUTED)
+
         t = gps.gps.timestamp
         clock = "%02d:%02d" % (t[0], t[1])
         if self.changed("clock", clock):
-            self.text(self.right, self.tft.font, clock, 60, 48)
+            self.centred(self.right, MID, clock, 120, 50)
 
     def show_ride(self, rotations):
         ms = self.timer_total
@@ -136,12 +196,14 @@ class UI:
             timer = "%02d:%02d" % (s // 60, s % 60)
         if self.changed("timer", timer):
             if self.changed("timer_len", len(timer)):
-                self.right.fill_rect(0, 140, 240, 43, self.bg)
-            self.text(self.right, self.tft.font, timer, (240 - 24 * len(timer)) // 2, 140)
+                self.right.fill_rect(16, 137, 208, MID.HEIGHT, CARD)
+            self.centred(self.right, MID, timer, 120, 137, self.fg, CARD)
         if self.changed("turns", rotations):
-            self.text(self.right, self.tft.small_font, "%5d" % rotations, 152, 186)
+            n = str(rotations)
+            self.right.fill_rect(150, 184, 70, TXT.HEIGHT, CARD)
+            self.text(self.right, TXT, n, 218 - width(TXT, n), 184, self.fg, CARD)
 
-    # ---------- touch ----------
+# ---------- touch ----------
     def hit(self, x, y):
         for name, (bx, by, w, h) in self.buttons.items():
             if bx <= x < bx + w and by <= y < by + h:
@@ -177,9 +239,9 @@ class UI:
         elif self.active == "off":
             held = ticks_diff(now, self.press_start)
             bx, by, w, h = self.buttons["off"]
-            width = min(w, w * held // HOLD_TO_OFF_MS)
+            width = min(w - 32, (w - 32) * held // HOLD_TO_OFF_MS)
             if width > self.hold_width:
-                self.right.fill_rect(bx + self.hold_width, by + h - 6, width - self.hold_width, 6, self.bg)
+                self.right.fill_rect(bx + 16 + self.hold_width, by + h - 6, width - self.hold_width, 4, CORAL)
                 self.hold_width = width
             if held >= HOLD_TO_OFF_MS:
                 return True
