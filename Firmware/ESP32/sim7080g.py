@@ -279,7 +279,7 @@ class Cell(object):
             self.at(f'SMCONF="CLIENTID","{secrets.client_id}"')
             self.at(f'SMCONF="USERNAME","{secrets.user_name}"')
             self.at(f'SMCONF="PASSWORD","{secrets.key}"')
-            self.at('SMCONN', 10)
+            self.at('SMCONN', 15)
         if server in web:
             self.at('SHCONF="BODYLEN",1024', show=deb)
             self.at('SHCONF="HEADERLEN",350', show=deb)
@@ -349,6 +349,8 @@ class Cell(object):
             
     def send_message(self, msg, feed="test"):
         self.connect('io')
+        if self.connected() != "mqtt":
+            return False
         self.at(f'SMPUB="space_coder/feeds/{feed}",{len(str(msg))},1,0', end=" ", search=">")
         self.uart.write(str(msg))
             
@@ -363,12 +365,8 @@ class Cell(object):
                 if b'OK' in resp or b'ERROR' in resp:
                     found = True
                     break
-        try:
-            print(resp.decode())
-        except Exception as e:
-            print(e)
-            print(resp)
-            
+        print(resp)
+        return b'OK' in resp
             
     async def amsg(self, msg, feed, debug=False):
         await self.aconnect('io', show=debug)

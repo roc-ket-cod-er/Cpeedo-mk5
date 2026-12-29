@@ -15,6 +15,7 @@ from sim7080g import Cell
 from mqtt import MQTT
 from spi_comms import Comms
 import secrets
+import os
 
 # Check if boot was for tracking or for 
 track_pin = Pin(44, Pin.IN)
@@ -114,16 +115,36 @@ async def try_home(info):
     ssid = getattr(secrets, "home_ssid", None)
     if not ssid:
         return False
-    wifi.on()
-    try:
-        if await wifi._connect(ssid, secrets.wifi_info[ssid], timeout=6):
-            if wifi.connect_to_mqtt():
-                wifi.msg(f"home {info}", "other-info", qos=1)
-                wifi.client.disconnect()
+    for _ in range(2):
+        wifi.on()
+        try:
+            if await wifi._connect(ssid, secrets.wifi_info[ssid], timeout=10):
+                if wifi.connect_to_mqtt() is True:
+                    try:
+                        with open("fail.txt") as f:
+                            prev = " prev_fail=" + f.read()
+                    except OSError:
+                        prev = ""
+                    wifi.msg(f"home {info}{prev}", "other-info", qos=1)
+                    wifi.client.disconnect()
+                    if prev:
+                        os.remove("fail.txt")
+                    return True
+        except Exception as e:
+            print(e)
+        wifi.off()
+    return False
+
+def send_cell(msg, feed):
+    err = "publish failed"
+    for _ in range(2):
+        try:
+            if cell.send_message(msg, feed):
                 return True
-    except Exception as e:
-        print(e)
-    wifi.off()
+        except OSError as e:
+            err = str(e)
+    with open("fail.txt", "w") as f:
+        f.write(f"{feed}: {err}")
     return False
 
 async def track_away(st, info):
@@ -147,11 +168,12 @@ async def track_away(st, info):
 
     if gps.lock:
         gps.off()
-        await mqtt.amsg(f"{gps.pos[1][0]}", "latitude", prefer="cell")
-        await mqtt.amsg(f"{gps.pos[0][0]}", "longitude", prefer="cell")
-        await mqtt.amsg(f"{round(gps.speed, 2)}km/h {stats}", "other-info", prefer="cell")
+        # stop at the first failure so retries fit in the STM32 timeout
+        (send_cell(f"{gps.pos[1][0]}", "latitude")
+            and send_cell(f"{gps.pos[0][0]}", "longitude")
+            and send_cell(f"{round(gps.speed, 2)}km/h {stats}", "other-info"))
     else:
-        cell.send_message(f"NO LOCK: {stats}", feed="other-info")
+        send_cell(f"NO LOCK: {stats}", "other-info")
 
 # ---------------- TRACKING CODE STARTS HERE ----------------- #
 async def track():
